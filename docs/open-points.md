@@ -14,27 +14,31 @@ grep -n "def __init__\|OUTDATED" /opt/victronenergy/dbus-systemcalc-py/ext/velib
 
 ### Effect on the manager: an 8 second stall per worker start
 
-The worker claims its D-Bus name in the constructor and then sleeps 8 seconds in the main thread before it starts the GLib main loop. During those seconds it is on D-Bus but cannot answer calls. The manager's `DbusMonitor` scans a new service with blocking `GetItems` calls (`call_blocking` in velib_python's `dbusmonitor.py`), so the manager's own main loop, including the 200 ms limit calculation, waits until the worker answers. The manager log on the test GX shows it: `Found: com.victronenergy.battery.ttyUSB0, scanning` and the line with its device instance are 8 to 10 seconds apart, at every worker start. systemcalc uses the asynchronous scan and does not wait.
+The worker claims its D-Bus name in the constructor and then sleeps 8 seconds in the main thread before it starts the GLib main loop. During those seconds it is on D-Bus but cannot answer calls. The manager's `DbusMonitor` scans a new service with blocking `GetItems` calls (`call_blocking` in velib_python's `dbusmonitor.py`), so the manager's own main loop, including the 200 ms limit calculation, waits until the worker answers. The manager log shows it: `Found: com.victronenergy.battery.ttyUSB0, scanning` and the line with its device instance are 8 to 10 seconds apart, at every worker start. systemcalc uses the asynchronous scan and does not wait.
 
 Calling `register()` only after the sleep, just before the main loop starts, would remove the stall. Not tested yet.
 
-## Worker log output
+## Recovering a stuck USB port without a reboot
 
-The worker reports its own events with `print()` to stdout ("123\SmartBMS to dbus started", "Serial lost: terminating...", "Serial comm error", "Fatal exception"). Python buffers stdout when it is not a terminal, so these lines only reach multilog when the buffer is full or the process exits normally, and then with the timestamp of that moment. When the process ends through `os._exit` (as in `ve_utils.exit_on_error`) the buffered lines are lost. velib_python's warnings go through `logging` to stderr, which is not buffered, so they do show up.
+After some interference drops the GX's USB port stays stuck and the converter never comes back by itself. Binding the port's EHCI controller again cures it within a second (see [Two kinds of interference drop](architecture.md#two-kinds-of-interference-drop)). Not decided whether the package should do this by itself, for example when a converter that was there has been missing for some time and the kernel log shows `port 1 reset error` for that controller. Points to weigh: it resets every other device on that USB port as well, it acts on Venus OS rather than on our own services, and it must not end up in a loop. Seen once so far; it needs more drops of this kind before anything is built.
 
-Confirmed on the test GX (2026-12-04): a worker that had been running for 36 days had nothing in its log but the two velib_python warnings. In an older log, "123\SmartBMS to dbus started" only shows up at the moment the process crashed, directly above the traceback and after the warnings that it actually preceded.
+The package runs on several GX models (Cerbo GX, the newer Cerbo GX, Ekrano GX and others) with the same Venus OS but different USB hardware. The stuck state seen here depends on the controller layout of that Cerbo GX: a USB 2.0 EHCI controller with a separate OHCI companion that takes over full-speed devices such as the FT232R. A model whose USB controller handles full speed itself (no companion) may get stuck differently, or not at all. So a recovery must not use a fixed controller name or driver. It would have to find, at runtime from sysfs, the host controller the converter was attached to (the parent of its root hub `usb<n>`) and the driver bound to it, or take the controller named in the kernel's `reset error` line. Before building it, check the layout per model:
 
-Possible fixes: start the worker with `python3 -u` (or `PYTHONUNBUFFERED=1`), print with `flush=True`, or switch the worker to `logging` like the manager. This matters for any diagnostics work, because today the worker log hardly shows what went wrong.
+```sh
+for u in /sys/bus/usb/devices/usb*; do c=$(readlink -f $u/..); echo "$(basename $u) $c driver=$(basename $(readlink $c/driver))"; done
+```
+
+Where the recovery would run is open too. The worker stops with its tty, and the manager calculates the DVCC limits and should not touch Venus OS hardware, so a small separate service like the one proposed in [diagnostics.md](diagnostics.md) is the more likely place.
+
+## No BMS left: the Multi keeps charging without BMS limits
+
+Seen on a GX with a Multi in ESS on 2026-12-04, while the only converter was stuck for a few minutes: after 60 seconds the manager dropped the BMS (`Total managed BMSes: 0`). It kept `/Connected` at 1, but `/Info/MaxChargeVoltage`, `/Info/MaxChargeCurrent`, `/Info/MaxDischargeCurrent` and `/Soc` were empty. systemcalc only counts a battery service as a BMS when `/Info/MaxChargeVoltage` has a value, so it then saw no BMS at all: `/ActiveBmsService` empty, `/Control/BmsParameters` 0, and DVCC's "BMS lost" path, which only stops passing limits to solar chargers. The Multi went on charging (state bulk, `AllowToCharge` 1) with its own limits, and raised no "BMS connection lost" alarm because its `/Bms/BmsExpected` was 0. During that time only the 123\SmartBMS's own outputs protect the battery.
+
+Not decided whether the manager should act differently when no BMS is left, for example by publishing a charge and discharge limit of 0.
 
 ## Logs from systems without SSH access
 
-Goal: read the logs of a customer system for diagnosis when we have no SSH access to it. Idea under discussion: a separate diagnostics branch that the customer selects in PackageManager (typing another branch of `123electric`), which then sends the logs to us. Design not decided yet. What is known so far:
-
-- PackageManager keeps a typed branch (see [install-and-update.md](install-and-update.md#packagemanager-updates-from-github)), so the customer has to switch back to `latest` by hand afterwards.
-- Today the worker log shows little; see "Worker log output" above.
-- PackageManager's settings backup may already be a route without SSH or a new branch: unless "settings only" is chosen, it zips all of `/data/log` (which includes our logs) into `logs.zip` next to the backup. Confirmed in the source of SetupHelper v9.4 on the test GX. The GUI flow and the contents of a real backup have not been tried yet.
-- Tools on Venus OS v3.90-beta5 that a diagnostics build could use: `curl`, `wget`, `zip`, `tar`, `openssl`, `nc`, `ssh`, `scp`, and Python 3.12 with `ssl`, `urllib.request`, `http.client` and `smtplib`. There is no `mail` or `sendmail`.
-- Since 2022 the manager has a commented-out line for a `BufferingSMTPHandler` that mails the log to Albertronic. It was never built.
+Proposal and open decisions are in [diagnostics.md](diagnostics.md).
 
 ## Updates do not arrive through the combined archive when SetupHelper is installed
 

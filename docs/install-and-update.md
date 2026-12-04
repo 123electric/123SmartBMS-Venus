@@ -74,10 +74,10 @@ PackageManager downloads `https://github.com/<gitHubUser>/<package>/archive/<bra
 - **Automatic downloads:** if the branch starts with `v` (a version tag), PackageManager downloads when the GitHub version differs from the stored version. For any other branch, such as `latest`, it only downloads when the GitHub version is newer.
 - **Manual download:** in the GUI (Settings > Package Manager > Active packages > the package) the branch can be changed and the Download button works whenever GitHub returns a valid version, also when it is not newer. This is the way to try out a test branch on a device. Set the branch back to `latest` afterwards. A system that stays on a test branch gets no updates from `latest`, and none at all once that branch is deleted on GitHub.
 
-From `PackageManager.py` (SetupHelper v9.4) and the test GX:
+From `PackageManager.py` (SetupHelper v9.4) and tests on a GX:
 
 - The user and branch per package are D-Bus settings, `/Settings/PackageManager/<n>/GitHubUser` and `/GitHubBranch`, so a typed branch survives a reboot. They are only reset when PackageManager is reinitialized. To read them on a device: `dbus -y com.victronenergy.settings /Settings/PackageManager/1/GitHubBranch GetValue` (the number differs per system; `/PackageName` tells which package it is).
-- `gitHubInfo` is only read when a package is added to the list. For a package that is already in the list it is ignored. So a test branch can keep `gitHubInfo` at `123electric:latest`, and installing it does not switch the branch setting back. Confirmed on the test GX: the branch `docs-test` typed on 2026-10-09 was still set on 2026-12-04, after several reboots.
+- `gitHubInfo` is only read when a package is added to the list. For a package that is already in the list it is ignored. So a test branch can keep `gitHubInfo` at `123electric:latest`, and installing it does not switch the branch setting back. Confirmed on a GX: the branch `docs-test` typed on 2026-10-09 was still set on 2026-12-04, after several reboots.
 - PackageManager reads the GitHub version from `https://raw.githubusercontent.com/<user>/<package>/<branch>/version`. It refreshes about every 10 minutes, and sooner after the user or branch is changed.
 - With auto-install on, PackageManager installs the downloaded version whenever it differs from the installed one. It runs `setup` with the action and `runFromPm`. Exit code 123 asks for a reboot, 124 for a GUI restart.
 - Consequence for a test branch: a system stays on that branch until someone types `latest` again and presses Download, because `latest` is usually not newer than the test version.
@@ -118,7 +118,10 @@ git archive --prefix=123SmartBMS-Venus/ latest | tar -t
 
 - SSH: enable "SSH on LAN" in Settings > General and log in as `root`. The home folder of root is `/data/home/root`, so keys in `~/.ssh/authorized_keys` survive Venus OS updates.
 - Logs: `/var/log/PackageManager/current`, `/var/log/123SmartBMS-Venus/current`, `/var/log/smartbms-dbus.ttyUSB*/current`. `/var/log` is a link to `/data/log`, so logs survive a reboot. See [Reading the logs](#reading-the-logs).
-- The shell tools are BusyBox: `head -n 20` works, `head -20` and `head -c` do not.
+- The shell tools are BusyBox: `head -n 20` works, `head -20` and `head -c` do not. There is no `timeout`.
+- Restart the manager with `svc -t /service/123SmartBMS-Venus`: daemontools sends TERM and starts the service again right away. `svc -d` followed by `svc -u` has the same result, with the service down in between. While the manager is gone the GX has no BMS for DVCC; in a test that lasted about 2 seconds.
+- Restart a worker with `svc -t /service/smartbms-dbus.ttyUSB<n>`. The TERM goes to `start-smartbms.sh`, whose trap (from serial-starter's `run-service.sh`) kills the Python process.
+- To stop a worker and keep serial-starter from starting it again, use `/opt/victronenergy/serial-starter/stop-tty.sh ttyUSB<n>`, and `start-tty.sh ttyUSB<n>` to hand the tty back, as `setup` does. `stop-tty.sh` hides the tty from serial-starter and runs `svc -d` on every service of that tty.
 - Installed SetupHelper: `/data/SetupHelper` and `/etc/venus/installedVersion-SetupHelper` exist. That is a more reliable check than the PackageManager log on a fresh install (see [open-points.md](open-points.md)).
 
 ### Reading the logs
@@ -143,15 +146,21 @@ The `@` files sort by name in time order, so the glob gives the history from old
 
 At every boot Venus OS adds a line such as `*** Venus OS v3.90-beta5 booted (0) ***` (older versions: `*** CCGX booted (0) ***`) to `current` in every folder under `/data/log`. That also happens in folders of services that no longer run, such as a `smartbms-dbus.ttyUSB<n>` from a cable that was plugged into another port years ago. No multilog rotates those, so they slowly grow past the 25000 byte limit with nothing but boot lines. They can be ignored.
 
-In normal operation a worker log holds little more than two velib_python warnings per start (see [open-points.md](open-points.md)):
+This is the same setup Victron's own services use on Venus OS v3.90: a `run` file with `exec 2>&1`, a `log/run` with `multilog t s25000 n4 /var/log/<service>`, and Python `logging` inside the script (Victron's services call `setup_logging` from velib_python's `logger.py`, several of them run as `python3 -u`). The logging chapter of Victron's [howto add a driver](https://github.com/victronenergy/venus/wiki/howto-add-a-driver-to-Venus) wiki is still a placeholder; it only asks that a driver never fills up the data partition. As of December 2026 we found no Victron statement that calls this way of logging outdated.
+
+Both the worker and the manager use Python logging at level INFO with the format `LEVEL:message`, written to stderr. stderr reaches multilog unbuffered through `exec 2>&1` in the service `run` files, so every line gets the time it was written. A worker start looks like this:
 
 ```
-WARNING:root:USING OUTDATED REGISTRATION METHOD!
-WARNING:root:Please set register=False, then call the register method after adding all mandatory paths. See https://github.com/victronenergy/venus/wiki/dbus-api
+INFO:123\SmartBMS to dbus started on /dev/ttyUSB0
+WARNING:USING OUTDATED REGISTRATION METHOD!
+WARNING:Please set register=False, then call the register method after adding all mandatory paths. See https://github.com/victronenergy/venus/wiki/dbus-api
+INFO:registered ourselves on D-Bus as com.victronenergy.battery.ttyUSB0
 ```
 
-Those two lines mark the moment the worker (re)started. The worker's own messages (start, serial lost, communication error) are often missing or show up late; see the open point on worker log output.
+The two velib_python warnings are explained in [open-points.md](open-points.md). After the start, the worker only logs when something happens: `Serial comm error` after 20 seconds without valid BMS data, `Serial comm restored`, and a traceback for a fatal exception. A stop from outside gives one last line: `Stopped by SIGTERM: /dev/ttyUSB<n> is gone (USB disconnected)` when the device node has disappeared, because serial-starter stops the worker as soon as its tty is removed (see [When the USB link drops](architecture.md#when-the-usb-link-drops)), or `Stopped by SIGTERM (service stopped or system shutdown)` otherwise. When the serial thread notices a lost port before serial-starter acts, the last line is `Serial port /dev/ttyUSB<n> lost (...), terminating` instead. The manager logs its own start, its D-Bus scans, when BMSes are found, dropped or excluded, the same `Stopped by SIGTERM (service stopped or system shutdown)` line, and a traceback when it crashes.
 
-A traceback ending in `Failed to connect to socket /run/dbus/system_bus_socket` right before a boot line was seen once on the test GX. Most likely it came from a worker that was restarted during the reboot after D-Bus had already stopped, which is harmless.
+Python buffers stdout when it is not a terminal. Output written with `print()` would only reach the log when the buffer is full or the process exits normally, and is lost when the process ends with `os._exit`. That is why both scripts set stdout to line buffering at startup: velib_python's `ve_utils.exit_on_error` prints its message with `print()` just before `os._exit(1)`, and on a GX that message only showed up with line buffering on. The worker uses that `ve_utils.exit_on_error` for its timer. The manager uses its own `exit_on_error`, which logs a `CRITICAL` line with the traceback before it exits. Do not add `print()` calls for log messages; use `logging`.
 
-The manager uses Python logging at level INFO with the format `LEVEL:message`. It logs its own start, its D-Bus scans, and when BMSes are found, dropped or excluded.
+Logs from v1.15 and older look different. There the worker used `print()`, so in normal operation its log holds only the two velib_python warnings per start, in the format `WARNING:root:...`. Its own messages are missing, or show up all at once with the wrong time when the process exits, for example "123\SmartBMS to dbus started" directly above a traceback. A USB disconnect or an `svc -d` leaves no line at all there; the next start line is the only sign.
+
+A traceback ending in `Failed to connect to socket /run/dbus/system_bus_socket` right before a boot line was seen once on a GX. Most likely it came from a worker that was restarted during the reboot after D-Bus had already stopped, which is harmless.
