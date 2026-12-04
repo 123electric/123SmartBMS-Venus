@@ -34,11 +34,9 @@ On a Cerbo GX (Allwinner A20, `/etc/venus/machine` is `einstein`) the two contro
 
 Where the recovery would run is open too. The worker stops with its tty, and the manager calculates the DVCC limits and should not touch Venus OS hardware, so a small separate service like the one proposed in [diagnostics.md](diagnostics.md) is the more likely place. SetupHelper supports more than one service per package since v4.39 (a `services` folder in the package, or `installService <name> <folder>`).
 
-## No BMS left: the Multi keeps charging without BMS limits
+## Time without BMS limits after a lost link
 
-Seen on a GX with a Multi in ESS on 2026-12-04, while the only converter was stuck for a few minutes: after 60 seconds the manager dropped the BMS (`Total managed BMSes: 0`). It kept `/Connected` at 1, but `/Info/MaxChargeVoltage`, `/Info/MaxChargeCurrent`, `/Info/MaxDischargeCurrent` and `/Soc` were empty. systemcalc only counts a battery service as a BMS when `/Info/MaxChargeVoltage` has a value, so it then saw no BMS at all: `/ActiveBmsService` empty, `/Control/BmsParameters` 0, and DVCC's "BMS lost" path, which only stops passing limits to solar chargers. The Multi went on charging (state bulk, `AllowToCharge` 1) with its own limits, and raised no "BMS connection lost" alarm because its `/Bms/BmsExpected` was 0. During that time only the 123\SmartBMS's own outputs protect the battery.
-
-Not decided whether the manager should act differently when no BMS is left, for example by publishing a charge and discharge limit of 0.
+When the last BMS is gone, it takes about 5 minutes before the Multi raises "BMS connection lost": 60 seconds in the manager, then about 4 minutes in Venus OS (see [When no BMS is left](architecture.md#when-no-bms-is-left)). Not decided whether that is acceptable, or whether the manager should shorten it, for example by publishing a charge and discharge limit of 0 as soon as no BMS is left.
 
 ## Logs from systems without SSH access
 

@@ -81,6 +81,17 @@ The manager publishes the battery operation limits (BOL) of the combined battery
 
 The GX only acts on these limits when DVCC is on and the 123\SmartBMS Manager is selected as the BMS. They are upper limits: a correctly configured Victron system tries to stay within them. The workers publish no limits of their own, so the manager is the only sensible choice as BMS.
 
+#### When no BMS is left
+
+Seen on a GX with a MultiPlus on 2026-12-04, while the only converter was gone for about six minutes:
+
+1. 60 seconds after the worker disappeared, the manager dropped the BMS (`Total managed BMSes: 0`). It kept `/Connected` at 1 but left the limits and `/Soc` empty.
+2. systemcalc only counts a battery service as a BMS when `/Info/MaxChargeVoltage` has a value, so from then on it saw no BMS (`/ActiveBmsService` empty, `/Control/BmsParameters` 0). Its "BMS lost" path stops passing limits to solar chargers. For the moment the Multi kept running on its own limits.
+3. About 4 minutes later the Multi raised "BMS connection lost" (`/Alarms/BmsConnectionLost` on its vebus service), and a second later "Low battery voltage", although the SoC was 75%. The GX beeps for these alarms. The same alarm follows in other tests where the manager is gone.
+4. When the BMS came back, the manager published limits again and the alarms cleared.
+
+So Venus OS does fall back to an alarm, but only some 5 minutes after the link was lost: 60 seconds in the manager, then about 4 minutes until the Multi reacts. In that window only the 123\SmartBMS's own outputs protect the battery.
+
 Venus OS has a comparable service of its own, `dbus-parallel-bms`. It combines parallel Victron Lynx Smart BMSes into one battery called "Lynx Smart BMS Totals" (`com.victronenergy.battery.lynxparallel<n>`), and adds up their charge and discharge current limits. It only accepts Lynx Smart BMS product ids, so it ignores the 123\SmartBMS (`0xB050`). On a GX without a Lynx Smart BMS the service is installed but not running.
 
 ## Repo layout
