@@ -2,7 +2,9 @@
 
 ## Hardware path
 
-The 123\SmartBMS to USB cable converts the UART of the 123\SmartBMS to a virtual COM port with an FT232 chip. udev reports the cable with `ID_MODEL=SmartBMSToUSB`. The serial link runs at 9600 baud.
+The 123\SmartBMS to USB cable converts the UART of the 123\SmartBMS to a virtual COM port with an FTDI FT232 chip. 123electric programs the chip with its own identification, so udev reports the cable with `ID_MODEL=SmartBMSToUSB`. That is how serial-starter tells our cable apart from other FTDI cables (see below). The serial link runs at 9600 baud.
+
+Each cable is one 123\SmartBMS instance and gets its own worker process and its own `/dev/ttyUSB<n>`. serial-starter decides which tty that is and passes it to the worker.
 
 ## Processes on the GX
 
@@ -29,7 +31,20 @@ The 123\SmartBMS to USB cable converts the UART of the 123\SmartBMS to a virtual
 
 - `SmartBMSManagerDbus` uses `DbusMonitor` to watch all `com.victronenergy.battery` services. A service counts as a SmartBMS when `/ProductName` is `123SmartBMS`, `/Connected` is 1 and `/UpdateTimestamp` exists. A BMS that has not been seen for 60 seconds is dropped.
 - A BMS whose custom name starts with `*` is ignored. Of the remaining BMSes, only those with the highest cell count are managed.
-- The manager combines the managed BMSes (minimum and maximum cell voltage and temperature, SoC, SoH, current, power and more) and calculates the charge and discharge limits (CVL, CCL, DCL) in `_calculate_current_limits`. Its timer runs every 200 ms.
+- The manager runs whenever the package is installed, also when no cable is connected.
+- The manager combines the managed BMSes (minimum and maximum cell voltage and temperature, SoC, SoH, current, power and more) into one combined battery, and calculates the charge and discharge limits (CVL, CCL, DCL) in `_calculate_current_limits`. Its timer runs every 200 ms.
+
+### Battery operation limits and DVCC
+
+The manager publishes the battery operation limits (BOL) of the combined battery. In the GX GUI they are on the Parameters page of the 123\SmartBMS Manager.
+
+| Limit | D-Bus path |
+|---|---|
+| Charge voltage limit (CVL) | `/Info/MaxChargeVoltage` |
+| Charge current limit (CCL) | `/Info/MaxChargeCurrent` |
+| Discharge current limit (DCL) | `/Info/MaxDischargeCurrent` |
+
+The GX only acts on these limits when DVCC is on and the 123\SmartBMS Manager is selected as the BMS. They are upper limits: a correctly configured Victron system tries to stay within them. The workers publish no limits of their own, so the manager is the only sensible choice as BMS.
 
 ## Repo layout
 
