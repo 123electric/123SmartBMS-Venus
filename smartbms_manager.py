@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 import argparse
 import os
+import signal
 from os import _exit as os_exit
 from traceback import print_exc
 import struct
@@ -205,9 +206,8 @@ class SmartBMSManagerDbus:
                     self._system_soc = self._dbusmonitor.get_value('com.victronenergy.system', '/Dc/Battery/Soc')
                 time.sleep(0.2)
             
-        except Exception as e:
-            logging.critical('Fatal exception: ')
-            logging.critical(e)
+        except Exception:
+            logging.critical('Fatal exception in D-Bus scan thread, terminating', exc_info=True)
             self._loop.quit()
 
     def _get_connected_service_list(self, classfilter=None):
@@ -819,17 +819,28 @@ def exit_on_error(func, *args, **kwargs):
 		# halt when used in a dbus callback, see connection.py in the Python/Dbus libraries, line 230.
 		os_exit(1)
 
-if __name__ == "__main__":  
+# Log a stop from outside (svc, system shutdown), so it can be told apart from a crash in the log
+def handle_sigterm(signum, frame):
+    logging.warning('Stopped by SIGTERM (service stopped or system shutdown)')
+    os_exit(0)
+
+if __name__ == "__main__":
     # Have a mainloop, so we can send/receive asynchronous calls to and from dbus
     # set logging level to include info level entries
     logging.basicConfig(format='%(levelname)s:%(message)s', level=logging.INFO)
+    # stdout is block-buffered when it is not a terminal, so print() output from velib_python
+    # would only reach the log much later, or never when the process ends with os._exit
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(line_buffering=True)
     logger = logging.getLogger("")
     #logger.addHandler(BufferingSMTPHandler('smartbmsmanager@victrongx.com', 'app@albertronic.com', 'New log'))
     logger.warning('123\\SmartBMS Manager to dbus started')
+    signal.signal(signal.SIGTERM, handle_sigterm)
     DBusGMainLoop(set_as_default=True)
 
     mainloop = GLib.MainLoop()
     bms_dbus = SmartBMSManagerDbus(mainloop)
 
-    GLib.timeout_add(200, lambda: ve_utils.exit_on_error(handle_timer_tick))
+    # Our own exit_on_error, which logs the exception with a traceback before it exits
+    GLib.timeout_add(200, lambda: exit_on_error(handle_timer_tick))
     mainloop.run()
