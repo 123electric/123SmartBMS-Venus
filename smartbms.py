@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 import argparse
+import logging
 import os
 import serial
 import serial.tools.list_ports
+import signal
 import struct
 import sys
 import threading
@@ -192,7 +194,7 @@ class SmartBMSSerial:
     def update(self):
         # If serial is not available/lost: terminate program
         if not self._is_com_available(self.dev):
-            print('Serial lost: terminating...')
+            logging.error('Serial port {} lost, terminating'.format(self.dev))
             self.loop.quit()
             return
 
@@ -203,10 +205,10 @@ class SmartBMSSerial:
             
         if self.alarm_serial_communication and not self._comm_error_shadow:
             self._comm_error_shadow = True
-            print('Serial comm error')
+            logging.warning('Serial comm error: no valid data from the BMS for {} seconds'.format(self.BMS_COMM_TIMEOUT))
         if not self.alarm_serial_communication and self._comm_error_shadow:
             self._comm_error_shadow = False
-            print('Serial comm restored')
+            logging.warning('Serial comm restored')
 
     def _is_com_available(self, port_match):
         # Do not use serial.tools comports() call, as this can make the interface hang up. Instead, use os.path.exists
@@ -251,9 +253,13 @@ class SmartBMSSerial:
                     buffer_index = 0
 
                 time.sleep(0.2)
-        except Exception as e:
-            print('Fatal exception: ')
-            print(e)
+        except (OSError, serial.SerialException) as e:
+            # The port went away under us (USB disconnect). serial-starter normally stops the worker first,
+            # but this thread can be quicker, and then a traceback would make a USB drop look like a crash.
+            logging.error('Serial port {} lost ({}), terminating'.format(dev, e))
+            self.loop.quit()
+        except Exception:
+            logging.exception('Fatal exception in serial thread, terminating')
             self.loop.quit()
 
     def _parse_bms_data(self, buffer):
@@ -654,16 +660,36 @@ def handle_timer_tick():
     bms_dbus.lock.release()
     return True  # keep timer running
 
-if __name__ == "__main__":  
+# serial-starter stops this worker with SIGTERM as soon as its tty disappears (udev remove rule ->
+# cleanup.sh -> svc -d), before the worker can notice the lost port itself. Without this handler a
+# USB disconnect would leave no trace in the log.
+def handle_sigterm(signum, frame):
+    if os.path.exists(args.device):
+        logging.warning('Stopped by SIGTERM (service stopped or system shutdown)')
+    else:
+        logging.warning('Stopped by SIGTERM: {} is gone (USB disconnected)'.format(args.device))
+    os._exit(0)
+
+if __name__ == "__main__":
+    # Log to stderr, like the manager. multilog gets stderr through 'exec 2>&1' in the service run file.
+    logging.basicConfig(format='%(levelname)s:%(message)s', level=logging.INFO)
+    # stdout is block-buffered when it is not a terminal, so print() output from velib_python
+    # (e.g. ve_utils.exit_on_error just before os._exit) would never reach the log
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(line_buffering=True)
+
     # Have a mainloop, so we can send/receive asynchronous calls to and from dbus
-    print('123\\SmartBMS to dbus started')
     DBusGMainLoop(set_as_default=True)
 
     parser = argparse.ArgumentParser(description = '123SmartBMS to dbus')
     requiredArguments = parser.add_argument_group('required arguments')
     requiredArguments.add_argument('-d', '--device', help='serial device for data (eg /dev/ttyUSB0)', required=True)
     args = parser.parse_args()
-    
+    logging.info('123\\SmartBMS to dbus started on {}'.format(args.device))
+    # A Python handler also runs during the startup sleep and while the GLib main loop idles
+    # (PyGObject wakes the loop for Python signal handlers)
+    signal.signal(signal.SIGTERM, handle_sigterm)
+
     # Get the serial number of each available serial port
     dev_objects = serial.tools.list_ports.comports()
     device_serial_numbers = {}

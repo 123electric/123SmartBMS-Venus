@@ -7,6 +7,7 @@ Driver package that publishes 123\SmartBMS data on D-Bus on a Victron GX device 
 - [docs/architecture.md](docs/architecture.md): what runs on the GX, the D-Bus services and the repo layout.
 - [docs/install-and-update.md](docs/install-and-update.md): what `setup` does, blind install from USB/SD, PackageManager downloads from GitHub, building the install archive, keeping files off the GX, useful commands on the device, reading the logs.
 - [docs/open-points.md](docs/open-points.md): observations that still need a decision or a test on a device.
+- [docs/diagnostics.md](docs/diagnostics.md): proposal for getting logs from customer systems without SSH access.
 
 Read the relevant file before changing `setup`, the service files or the release process. When you learn something about Venus OS, SetupHelper or this package that is not written down yet, add it to `docs/`, so it survives between sessions and machines.
 
@@ -19,11 +20,12 @@ Read the relevant file before changing `setup`, the service files or the release
 ## Working rules
 
 - Do not commit, push or move tags unless the maintainer asks for it.
-- The maintainer has a test GX (Cerbo GX) on the office network. If the SSH host alias `gx` is set up on the machine you run on, you may use it to read logs, settings and files. Ask the maintainer before you change anything on the device (files, settings, services, package installs). Never log in with a password. Without that alias you have no access to a GX.
+- If the SSH host alias `gx` is set up on the machine you run on, it reaches the maintainer's test GX. You may use it to read logs, settings and files. Ask the maintainer before you change anything on the device (files, settings, services, package installs). Never log in with a password. Without that alias you have no access to a GX.
 - Report changes as not tested on a device until they have run on a GX, on the test GX with the maintainer's consent or confirmed by the maintainer on real hardware.
 - Feature pull requests from outside contributors are not merged. If a feature is wanted, it is built in-house so it can be tested on GX hardware first. Per-cell voltages and temperatures on D-Bus are on hold until Victron shows per-cell data in the GX GUI.
 - Keep the indentation style of each file. `setup` uses tabs.
 - A file that must not end up on the GX needs an `export-ignore` line in `.gitattributes`. See [docs/install-and-update.md](docs/install-and-update.md).
+- The repo is public, this file and `docs/` included, so customers can read everything in it. Do not describe in-house test equipment, test setups or test procedures. Write a fact as seen on a GX, with the date or Venus OS version where that matters, and keep internal test notes out of the repo.
 - README, changelog and release notes are read by customers and dealers. Write them in English and follow the style rules below. The same rules apply to `docs/`.
   - No em dashes. Use a comma, a hyphen, a colon or parentheses, or split the sentence.
   - No constructions like "it's not just X, it's Y".
