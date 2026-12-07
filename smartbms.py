@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import inspect
 import logging
 import os
 import serial
@@ -20,6 +21,21 @@ import dbus.service
 import ve_utils
 from vedbus import VeDbusService
 from settingsdevice import SettingsDevice
+
+# velib_python is loaded from the GX. Older versions have no 'register' argument: they claim the
+# D-Bus name as soon as the service object is created.
+VEDBUS_HAS_REGISTER = 'register' in inspect.signature(VeDbusService.__init__).parameters
+
+def new_dbus_service(servicename):
+    # Victron asks to claim the D-Bus name only after all paths are added (dbus-api wiki):
+    # create the service with register=False, add the paths, then call register_dbus_service()
+    if VEDBUS_HAS_REGISTER:
+        return VeDbusService(servicename, register=False)
+    return VeDbusService(servicename)
+
+def register_dbus_service(service):
+    if VEDBUS_HAS_REGISTER:
+        service.register()
 
 class BatteryChemistry:
     UNKNOWN = 0,
@@ -472,14 +488,15 @@ class SmartBMSToDbus(SmartBMSSerial):
             'name'      : "123SmartBMS",
             'servicename' : "123SmartBMS",
             'id'          : 0xB050,
-            'version'    : "1.15"
+            'version'    : "1.16"
         }
 
         device_port = args.device[dev.rfind('/') + 1:]
         device_port_num = device_port[device_port.rfind('USB') + 3:]
         self._device_instance = 288+int(device_port_num)
-        self._dbusservice = VeDbusService("com.victronenergy.battery." + device_port)
-        
+        # Not visible on D-Bus until register() is called
+        self._dbusservice = new_dbus_service("com.victronenergy.battery." + device_port)
+
         # Create the management objects, as specified in the ccgx dbus-api document
         self._dbusservice.add_path('/Mgmt/ProcessName',                     __file__)
         self._dbusservice.add_path('/Mgmt/ProcessVersion',                  self._info['version'])
@@ -542,7 +559,11 @@ class SmartBMSToDbus(SmartBMSSerial):
         self._settings_register()
         # Register paths which can be externally changed, for example via the GUI
         self._dbusservice.add_path('/CustomName', value=self._settings['CustomName'], writeable=True, onchangecallback=self._settext)
-    
+
+    def register(self):
+        # Claim the D-Bus name, so other processes (systemcalc, the GUI, the manager) see the service
+        register_dbus_service(self._dbusservice)
+
     def update(self):
         super().update() # Needs to be called 1x per second
         
@@ -700,6 +721,12 @@ if __name__ == "__main__":
     bms_dbus = SmartBMSToDbus(mainloop, args.device, device_serial_numbers[args.device])
 
     time.sleep(8) # Wait until we have received some data and the filters are filled
+
+    # Fill the paths once, then claim the D-Bus name. Registering only now means that no process sees
+    # a service without values, and the manager, which scans a new service with blocking calls, does not
+    # have to wait for the sleep above.
+    ve_utils.exit_on_error(handle_timer_tick)
+    bms_dbus.register()
 
     GLib.timeout_add(1000, lambda: ve_utils.exit_on_error(handle_timer_tick))
     mainloop.run()

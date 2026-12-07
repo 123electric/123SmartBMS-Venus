@@ -2,22 +2,6 @@
 
 Observations that still need a decision or a test on a device. Remove an item once it is resolved, and move what was learned to the relevant doc.
 
-## Outdated D-Bus registration method
-
-Both scripts create their service with `VeDbusService(name)` and add the paths afterwards. Since July 2024, velib_python logs `USING OUTDATED REGISTRATION METHOD!` for that call. It still works: the service name is claimed on D-Bus straight away in the constructor, so other processes (systemcalc, the GUI, our own manager) can see the service before `/DeviceInstance`, `/ProductName` and the other paths exist. Victron's [dbus-api](https://github.com/victronenergy/venus/wiki/dbus-api) wiki asks to publish a service only after `/DeviceInstance` is added, and preferably after all paths are set up and filled.
-
-The new way is `VeDbusService(name, register=False)`, then all `add_path` calls (in the worker also `/CustomName`, which comes after the settings registration), then `register()`. Catch: velib_python is not shipped with the package but loaded from the GX, and `firstCompatibleVersion` is `v2.8~10`. Older velib_python has `__init__(self, servicename, bus=None)` and raises `TypeError` on `register=False`, so the change needs a fallback to the old call. Venus OS v3.90-beta5 has the new signature (`register=None`). The first Venus OS version with it is not known yet. To check on a device:
-
-```sh
-grep -n "def __init__\|OUTDATED" /opt/victronenergy/dbus-systemcalc-py/ext/velib_python/vedbus.py
-```
-
-### Effect on the manager: an 8 second stall per worker start
-
-The worker claims its D-Bus name in the constructor and then sleeps 8 seconds in the main thread before it starts the GLib main loop. During those seconds it is on D-Bus but cannot answer calls. The manager's `DbusMonitor` scans a new service with blocking `GetItems` calls (`call_blocking` in velib_python's `dbusmonitor.py`), so the manager's own main loop, including the 200 ms limit calculation, waits until the worker answers. The manager log shows it: `Found: com.victronenergy.battery.ttyUSB0, scanning` and the line with its device instance are 8 to 10 seconds apart, at every worker start. systemcalc uses the asynchronous scan and does not wait.
-
-Calling `register()` only after the sleep, just before the main loop starts, would remove the stall. Not tested yet.
-
 ## Recovering a stuck USB port without a reboot
 
 After some interference drops the GX's USB port stays stuck and the converter never comes back by itself. Binding the port's EHCI controller again cures it within a second (see [Two kinds of interference drop](architecture.md#two-kinds-of-interference-drop)). Not decided whether the package should do this by itself, for example when a converter that was there has been missing for some time and the kernel log shows `port 1 reset error` for that controller. Points to weigh: it resets every other device on that USB port as well, it acts on Venus OS rather than on our own services, and it must not end up in a loop. Seen once so far; it needs more drops of this kind before anything is built.
@@ -51,10 +35,6 @@ PackageManager can also take over separate package archives (`*.tar.gz`) from US
 ## Logging of the blind-install hooks
 
 In `pre-hook.sh` and `post-hook.sh` (upstream SetupHelper), `if ! [ "$logDir" ]` is always false and `mkdir -P` is not a valid option. If `/var/log/PackageManager` does not exist yet (fresh install), the hook lines do not show up in the log, even when the hooks run. Check for `/data/SetupHelper` and `/etc/venus/installedVersion-SetupHelper` instead.
-
-## Changelog is missing v1.15
-
-`version` is `v1.15`, but `changelog.txt` starts at `v1.14`.
 
 ## README install instructions
 
