@@ -18,7 +18,7 @@ Uninstall restores both files, removes the service template and the manager serv
 
 ## Venus OS updates
 
-Venus OS has two rootfs partitions and image-based updates. A firmware update overwrites the rootfs completely. Only `/data` is kept. Everything `setup` changes in `/etc` and `/opt` has to be applied again after a Venus OS update. SetupHelper does that with a reinstall.
+Venus OS has two rootfs partitions and image-based updates. The rootfs is mounted read-only in normal operation, and a firmware update or reinstall overwrites it completely. Only `/data` is kept, which is why the package itself lives in `/data/123SmartBMS-Venus`. Everything `setup` changes in `/etc` and `/opt` has to be applied again after a Venus OS update. SetupHelper does that with a reinstall.
 
 To reinstall the same Venus OS image (handy to test the reinstall-after-update path):
 
@@ -121,6 +121,7 @@ git archive --prefix=123SmartBMS-Venus/ latest | tar -t
 - The shell tools are BusyBox: `head -n 20` works, `head -20` and `head -c` do not. There is no `timeout`.
 - Restart the manager with `svc -t /service/123SmartBMS-Venus`: daemontools sends TERM and starts the service again right away. `svc -d` followed by `svc -u` has the same result, with the service down in between. While the manager is gone the GX has no BMS for DVCC; in a test that lasted about 2 seconds.
 - Restart a worker with `svc -t /service/smartbms-dbus.ttyUSB<n>`. The TERM goes to `start-smartbms.sh`, whose trap (from serial-starter's `run-service.sh`) kills the Python process.
+- Replacing a script by hand: the manager's `service/run` executes `smartbms_manager.py` directly, so that file needs its execute bit (the worker is started with `/usr/bin/python` and does not). Git stores both scripts as 755, so an install through PackageManager keeps the bit. BusyBox `cp` does not keep it: it replaces an existing target and gives it the mode of the source, so a file copied over with `scp` (644) ends up as 644. Seen on 2026-12-07: after such a copy the manager failed every second with `smartbms_manager.py: Permission denied` and the GX had no BMS for DVCC until `chmod 755`. Run `chmod 755 smartbms.py smartbms_manager.py` after copying, before restarting.
 - To stop a worker and keep serial-starter from starting it again, use `/opt/victronenergy/serial-starter/stop-tty.sh ttyUSB<n>`, and `start-tty.sh ttyUSB<n>` to hand the tty back, as `setup` does. `stop-tty.sh` hides the tty from serial-starter and runs `svc -d` on every service of that tty.
 - Installed SetupHelper: `/data/SetupHelper` and `/etc/venus/installedVersion-SetupHelper` exist. That is a more reliable check than the PackageManager log on a fresh install (see [open-points.md](open-points.md)).
 
@@ -152,12 +153,10 @@ Both the worker and the manager use Python logging at level INFO with the format
 
 ```
 INFO:123\SmartBMS to dbus started on /dev/ttyUSB0
-WARNING:USING OUTDATED REGISTRATION METHOD!
-WARNING:Please set register=False, then call the register method after adding all mandatory paths. See https://github.com/victronenergy/venus/wiki/dbus-api
 INFO:registered ourselves on D-Bus as com.victronenergy.battery.ttyUSB0
 ```
 
-The two velib_python warnings are explained in [open-points.md](open-points.md). After the start, the worker only logs when something happens: `Serial comm error` after 20 seconds without valid BMS data, `Serial comm restored`, and a traceback for a fatal exception. A stop from outside gives one last line: `Stopped by SIGTERM: /dev/ttyUSB<n> is gone (USB disconnected)` when the device node has disappeared, because serial-starter stops the worker as soon as its tty is removed (see [When the USB link drops](architecture.md#when-the-usb-link-drops)), or `Stopped by SIGTERM (service stopped or system shutdown)` otherwise. When the serial thread notices a lost port before serial-starter acts, the last line is `Serial port /dev/ttyUSB<n> lost (...), terminating` instead. The manager logs its own start, its D-Bus scans, when BMSes are found, dropped or excluded, the same `Stopped by SIGTERM (service stopped or system shutdown)` line, and a traceback when it crashes.
+The second line comes about 8 seconds after the first, because the worker only claims its D-Bus name after its startup wait (see [D-Bus registration](architecture.md#d-bus-registration)). Up to v1.15 each start also logged two velib_python warnings, `USING OUTDATED REGISTRATION METHOD!` and `Please set register=False, ...`, right after the start line. After the start, the worker only logs when something happens: `Serial comm error` after 20 seconds without valid BMS data, `Serial comm restored`, and a traceback for a fatal exception. A stop from outside gives one last line: `Stopped by SIGTERM: /dev/ttyUSB<n> is gone (USB disconnected)` when the device node has disappeared, because serial-starter stops the worker as soon as its tty is removed (see [When the USB link drops](architecture.md#when-the-usb-link-drops)), or `Stopped by SIGTERM (service stopped or system shutdown)` otherwise. When the serial thread notices a lost port before serial-starter acts, the last line is `Serial port /dev/ttyUSB<n> lost (...), terminating` instead. The manager logs its own start, its D-Bus scans, when BMSes are found, dropped or excluded, the same `Stopped by SIGTERM (service stopped or system shutdown)` line, and a traceback when it crashes.
 
 Python buffers stdout when it is not a terminal. Output written with `print()` would only reach the log when the buffer is full or the process exits normally, and is lost when the process ends with `os._exit`. That is why both scripts set stdout to line buffering at startup: velib_python's `ve_utils.exit_on_error` prints its message with `print()` just before `os._exit(1)`, and on a GX that message only showed up with line buffering on. The worker uses that `ve_utils.exit_on_error` for its timer. The manager uses its own `exit_on_error`, which logs a `CRITICAL` line with the traceback before it exits. Do not add `print()` calls for log messages; use `logging`.
 

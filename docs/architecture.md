@@ -60,7 +60,7 @@ The kernel logs these events (`USB disconnect`, `FTDI USB Serial Device converte
 
 - `SmartBMSSerial` polls the serial port and parses the BMS packets.
 - From BMS firmware v3.3.6 the BMS also sends key-value pairs, one per second (SoH, charge cycles, total charged and discharged kWh, firmware version). `KeyValuePairGuard` tracks each value and when it was last received.
-- `SmartBMSToDbus` publishes the data with `VeDbusService`. Product name `123SmartBMS`, product id `0xB050`. A one-second GLib timer pushes the updates. After startup the script waits 8 seconds before the first update, so the filters have data.
+- `SmartBMSToDbus` publishes the data with `VeDbusService`. Product name `123SmartBMS`, product id `0xB050`. A one-second GLib timer pushes the updates. After startup the script waits 8 seconds before the first update, so the filters have data, and only then claims its D-Bus name (see [D-Bus registration](#d-bus-registration)).
 
 ### smartbms_manager.py (manager)
 
@@ -68,6 +68,18 @@ The kernel logs these events (`USB disconnect`, `FTDI USB Serial Device converte
 - A BMS whose custom name starts with `*` is ignored. Of the remaining BMSes, only those with the highest cell count are managed.
 - The manager runs whenever the package is installed, also when no cable is connected.
 - The manager combines the managed BMSes (minimum and maximum cell voltage and temperature, SoC, SoH, current, power and more) into one combined battery, and calculates the charge and discharge limits (CVL, CCL, DCL) in `_calculate_current_limits`. Its timer runs every 200 ms.
+
+### D-Bus registration
+
+Both scripts create their service with `VeDbusService(name, register=False)`, add all paths and only then call `register()`, as Victron's [dbus-api](https://github.com/victronenergy/venus/wiki/dbus-api) wiki asks. The worker registers after its 8 second startup wait and one update, so no process sees it without values.
+
+Up to v1.15 both scripts claimed their name as soon as the service was created, and velib_python logged `USING OUTDATED REGISTRATION METHOD!` for that. The worker was then on D-Bus during its 8 second wait without answering calls. The manager scans a new service with blocking `GetItems` calls (`call_blocking` in velib_python's `dbusmonitor.py`), so its own main loop, including the 200 ms limit calculation, stood still for 8 to 10 seconds at every worker start. systemcalc uses the asynchronous scan and does not wait. With the new registration, on a GX with Venus OS v3.90-beta5 on 2026-12-07, the manager scanned a new worker in 0.15 seconds instead of about 8, and neither script logged the warning.
+
+velib_python is not shipped with the package but loaded from the GX, and the package supports Venus OS from v2.8. Older velib_python has no `register` argument (`__init__(self, servicename, bus=None)`) and claims the name when the service is created. Both scripts check the signature and fall back to that call, so on such systems the manager still waits at each worker start. Venus OS v3.90-beta5 has the new signature; the first Venus OS version with it is not known. To check on a device:
+
+```sh
+grep -n "def __init__\|OUTDATED" /opt/victronenergy/dbus-systemcalc-py/ext/velib_python/vedbus.py
+```
 
 ### Battery operation limits and DVCC
 

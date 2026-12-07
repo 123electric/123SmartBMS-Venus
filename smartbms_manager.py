@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import inspect
 import os
 import signal
 from os import _exit as os_exit
@@ -21,6 +22,21 @@ import ve_utils
 from dbusmonitor import DbusMonitor
 from vedbus import VeDbusService
 from settingsdevice import SettingsDevice
+
+# velib_python is loaded from the GX. Older versions have no 'register' argument: they claim the
+# D-Bus name as soon as the service object is created.
+VEDBUS_HAS_REGISTER = 'register' in inspect.signature(VeDbusService.__init__).parameters
+
+def new_dbus_service(servicename):
+    # Victron asks to claim the D-Bus name only after all paths are added (dbus-api wiki):
+    # create the service with register=False, add the paths, then call register_dbus_service()
+    if VEDBUS_HAS_REGISTER:
+        return VeDbusService(servicename, register=False)
+    return VeDbusService(servicename)
+
+def register_dbus_service(service):
+    if VEDBUS_HAS_REGISTER:
+        service.register()
 
 def bound(low, v, high):
 	return max(low, min(v, high))
@@ -60,12 +76,13 @@ class SmartBMSManagerDbus:
             'name'      : "123SmartBMS Manager",
             'servicename' : "123SmartBMSManager",
             'id'          : 0xB050,
-            'version'    : "1.15"
+            'version'    : "1.16"
         }
         self._device_instance = 287
 
-        self._dbusservice = VeDbusService("com.victronenergy.battery.smartBMSManager")
-        
+        # Not visible on D-Bus until register_dbus_service() is called below
+        self._dbusservice = new_dbus_service("com.victronenergy.battery.smartBMSManager")
+
         # Create the management objects, as specified in the ccgx dbus-api document
         self._dbusservice.add_path('/Mgmt/ProcessName', __file__)
         self._dbusservice.add_path('/Mgmt/ProcessVersion', self._info['version'])
@@ -118,6 +135,9 @@ class SmartBMSManagerDbus:
         self._dbusservice.add_path('/Info/MaxChargeVoltage',                None, gettextcallback=lambda p, v: "{:.2f}V".format(v))
         self._dbusservice.add_path('/Info/MaxChargeCurrent',                None, gettextcallback=lambda p, v: "{:.2f}A".format(v))
         self._dbusservice.add_path('/Info/MaxDischargeCurrent',             None, gettextcallback=lambda p, v: "{:.2f}A".format(v))
+
+        # All paths exist: claim the D-Bus name
+        register_dbus_service(self._dbusservice)
 
         # Cache of all connected SmartBMSes
         self._connected_smartbmses = []

@@ -51,7 +51,7 @@ The customer types the branch `diagnostics` in PackageManager, presses Download 
 
 To keep that branch easy to maintain, the upload code lives in `main` (and so in every release), switched off. The `diagnostics` branch is `latest` plus one small commit that switches it on, for example a flag file. On every release that commit is put on top of the new `latest`, with a version number that lets diagnostics systems update as well. How PackageManager compares such a version with `latest`, and whether Install works when the versions are equal, still has to be tried.
 
-Because customers forget to switch back, uploading stops by itself after a fixed period (for example 30 days, long enough to catch a rare drop), and the server can stop it earlier with a reply such as HTTP 410.
+Because customers forget to switch back, uploading stops by itself 30 days after the diagnostics build was installed (long enough to catch a rare drop), and the server can stop it earlier with a reply such as HTTP 410.
 
 ### On the GX: a separate diagnostics service
 
@@ -70,12 +70,12 @@ What it does:
 
 ### On the server
 
-A PHP script on 123electric.eu, for example `/diag/upload.php`, works if that host runs PHP and has storage outside the web root. Otherwise a subdomain on separate hosting. Requirements:
+A PHP script on 123electric.eu, which runs PHP, for example `/diag/upload.php`. Whether that host can store the uploads outside the web root still has to be checked. Requirements:
 
 - Store uploads outside the web root, per device id, under file names the script makes up itself. Never use names or paths from the request.
 - Accept only a device id of 12 hex characters, a gzip body, and a size limit per request and per device. Rate-limit per IP address.
 - Any token in the uploader is public, because the repo is public. It keeps casual noise out, nothing more. The checks above are the real protection.
-- Delete logs after a fixed period, for example 90 days.
+- Delete logs after 90 days.
 - Support reads the logs over SFTP, or through a page behind a login that serves them as `text/plain` download, so log content can never run as HTML or script in a browser.
 - Optional: a mail to support when an upload contains a traceback, so a crash is noticed without anyone looking.
 
@@ -100,5 +100,7 @@ Remote shell access would be handy for support, but sending logs is less invasiv
 
 ## Open decisions
 
-- Where the server endpoint runs, and who builds and maintains it.
-- Auto-stop period, retention period, and whether the server mails support on a traceback.
+Decided on 2026-12-07: the endpoint runs on 123electric.eu, a GX stops uploading after 30 days, and the server keeps logs for 90 days.
+
+- Who builds and maintains the server script.
+- Whether the server mails support on a traceback.
