@@ -1,0 +1,3 @@
+#!/bin/sh
+exec 2>&1
+exec python3 /data/123SmartBMS-Venus/diagnostics/smartbms_diagnostics.py

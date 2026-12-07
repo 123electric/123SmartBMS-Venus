@@ -24,7 +24,7 @@ When the last BMS is gone, it takes about 5 minutes before the Multi raises "BMS
 
 ## Logs from systems without SSH access
 
-Proposal and open decisions are in [diagnostics.md](diagnostics.md).
+The diagnostics service and its upload script are built, but not yet tested on a GX. What is still open is in [diagnostics.md](diagnostics.md#still-to-find-out).
 
 ## Updates do not arrive through the combined archive when SetupHelper is installed
 

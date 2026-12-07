@@ -11,10 +11,11 @@ On install:
 - Adds the udev rule (`ENV{VE_SERVICE}="smartbms"`) to `/etc/udev/rules.d/serial-starter.rules` and `service smartbms smartbms-dbus` to `/etc/venus/serial-starter.conf`. Both go through `updateActiveFile`, so uninstall can restore the originals with `restoreActiveFile`.
 - Copies `workerService/` to `/opt/victronenergy/service-templates/smartbms-dbus`.
 - Installs the manager service (`installService`).
+- Installs the diagnostics service `smartbms-diagnostics` when the flag file `diagnostics/enabled` exists, and otherwise removes it with its state. See [diagnostics.md](diagnostics.md#switching-it-on-and-off).
 - Removes legacy paths: `/data/smartbms`, `/data/smartbms-venus`, and the old lines in `/data/rc.local` and `/data/rcS.local`.
 - From Venus OS v2.90~3 no reboot is needed: it stops the SmartBMS ttys, clears the serial-starter cache `/data/var/lib/serial-starter`, runs `udevadm trigger --action=add` and `svc -t /service/serial-starter`, and starts the ttys again. On older versions it asks for a reboot.
 
-Uninstall restores both files, removes the service template and the manager service, and restarts serial-starter.
+Uninstall restores both files, removes the service template, the manager service and the diagnostics service, and restarts serial-starter.
 
 ## Venus OS updates
 
@@ -96,6 +97,8 @@ git tag -f latest <commit>
 git push origin v1.16
 git push -f origin refs/tags/latest
 ```
+
+4. Rebuild the `diagnostics` branch on the new release, see [Releasing a diagnostics build](diagnostics.md#releasing-a-diagnostics-build).
 
 Things to keep in mind:
 

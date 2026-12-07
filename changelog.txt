@@ -2,6 +2,7 @@ v1.16 - 7-12-2026
 -Better logging. Each line in /var/log/smartbms-dbus.ttyUSB* and /var/log/123SmartBMS-Venus now gets the right time, and the logs show starts, stops, a lost USB connection, serial communication errors and crashes. This makes it possible to see why a 123\SmartBMS connection or the Manager restarted
 -A lost USB connection is no longer logged as a crash
 -Register on D-Bus only after all values are set, as Victron recommends. This removes the "USING OUTDATED REGISTRATION METHOD" warnings from the logs, and the Manager no longer pauses for about 8 seconds each time a 123\SmartBMS connects
+-Prepared an optional diagnostics service for 123\SmartBMS support. It is off in this version and only runs from the separate diagnostics branch
 
 v1.15 - 1-10-2025
 -Removed the unused /Devices/0 paths from D-Bus
