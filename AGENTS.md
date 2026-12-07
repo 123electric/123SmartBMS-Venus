@@ -7,7 +7,7 @@ Driver package that publishes 123\SmartBMS data on D-Bus on a Victron GX device 
 - [docs/architecture.md](docs/architecture.md): what runs on the GX, the D-Bus services and the repo layout.
 - [docs/install-and-update.md](docs/install-and-update.md): what `setup` does, blind install from USB/SD, PackageManager downloads from GitHub, building the install archive, keeping files off the GX, useful commands on the device, reading the logs.
 - [docs/open-points.md](docs/open-points.md): observations that still need a decision or a test on a device.
-- [docs/diagnostics.md](docs/diagnostics.md): proposal for getting logs from customer systems without SSH access.
+- [docs/diagnostics.md](docs/diagnostics.md): the diagnostics service that uploads logs from customer systems without SSH access, and its server script.
 
 Read the relevant file before changing `setup`, the service files or the release process. When you learn something about Venus OS, SetupHelper or this package that is not written down yet, add it to `docs/`, so it survives between sessions and machines.
 

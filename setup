@@ -32,6 +32,15 @@ start_smartbms_ttys() {
 }
 
 
+removeDiagnostics() {
+	# Only call removeService when the service exists: it also rewrites SetupHelper's installed services list
+	if [ -e "/service/smartbms-diagnostics" ] || [ -e "$serviceDir/smartbms-diagnostics" ]; then
+		removeService smartbms-diagnostics
+	fi
+	# Forget the state, so switching diagnostics on again starts a new period of 30 days
+	rm -rf /data/var/lib/smartbms-diagnostics
+}
+
 #### end of lines to include SetupHelper
 
 rulesFile="/etc/udev/rules.d/serial-starter.rules"
@@ -84,7 +93,24 @@ if [ $scriptAction == 'INSTALL' ] ; then
 	
 	# Install manager service
 	installService $packageName
-	
+
+	# Diagnostics service (docs/diagnostics.md): only when the package has the flag file, which only the
+	# 'diagnostics' branch carries
+	if [ -f "$scriptDir/diagnostics/enabled" ]; then
+		# installService takes the service folder as second argument since SetupHelper v4.39. An older version
+		# would install the manager's service folder under this name, and a second manager would run.
+		versionStringToNumber "v5.0"
+		minimumSetupHelper=$versionNumber
+		versionStringToNumber "$(cat /data/SetupHelper/version 2> /dev/null)"
+		if (( $versionNumber >= $minimumSetupHelper )); then
+			installService smartbms-diagnostics diagnostics/service
+		else
+			logMessage "diagnostics service not installed: it needs SetupHelper v5.0 or later"
+		fi
+	else
+		removeDiagnostics
+	fi
+
 	versionStringToNumber "v2.90~3"
 	tempFsStartVersion=$versionNumber
 	versionStringToNumber $venusVersion
@@ -115,6 +141,7 @@ if [ $scriptAction == 'UNINSTALL' ] ; then
 	stop_smartbms_ttys
 	# Remove manager service
 	removeService $packageName
+	removeDiagnostics
 	
 	# Let udev and serial-starter reread the modified rules
 	udevadm trigger

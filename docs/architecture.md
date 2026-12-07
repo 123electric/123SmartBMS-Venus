@@ -47,6 +47,9 @@ The kernel logs these events (`USB disconnect`, `FTDI USB Serial Device converte
 |---|---|---|---|---|
 | `smartbms.py`, one worker per cable | Victron's `serial-starter` | `com.victronenergy.battery.ttyUSB<n>` | 288 + n | `/var/log/smartbms-dbus.ttyUSB<n>/current` |
 | `smartbms_manager.py`, one per system | daemontools service `123SmartBMS-Venus` | `com.victronenergy.battery.smartBMSManager` | 287 | `/var/log/123SmartBMS-Venus/current` |
+| `diagnostics/smartbms_diagnostics.py`, only on the `diagnostics` branch | daemontools service `smartbms-diagnostics` | none | none | `/var/log/smartbms-diagnostics/current` |
+
+The diagnostics service is described in [diagnostics.md](diagnostics.md).
 
 `velib_python` is not shipped with the package. Both scripts load the system copy from `/opt/victronenergy/dbus-systemcalc-py/ext/velib_python`.
 
@@ -116,6 +119,8 @@ Venus OS has a comparable service of its own, `dbus-parallel-bms`. It combines p
 | `service/` | Manager service, starts `smartbms_manager.py`, logs to `/var/log/123SmartBMS-Venus`. |
 | `smartbms.py` | Worker: serial polling, parsing and D-Bus publication. |
 | `smartbms_manager.py` | Manager: aggregation over all SmartBMSes and the charge and discharge limits. |
+| `diagnostics/` | Diagnostics service and its service folder. Shipped in every release, but only installed when the flag file `diagnostics/enabled` exists. See [diagnostics.md](diagnostics.md). |
+| `server/` | `upload.php`, the receiving end of the diagnostics uploads on 123electric.eu. Kept out of the GitHub archive with `export-ignore`. |
 | `version` | Package version, must start with `v`. |
 | `firstCompatibleVersion` | Oldest supported Venus OS version (`v2.8~10`). |
 | `gitHubInfo` | `123electric:latest`, the GitHub user and ref that PackageManager downloads from. |
