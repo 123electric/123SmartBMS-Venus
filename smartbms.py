@@ -88,6 +88,13 @@ class KeyValuePairGuard:
 class SmartBMSSerial:
     BMS_COMM_TIMEOUT = 20 # Seconds
     BMS_COMM_BLOCK_SIZE = 58
+    MA_FILTER_SIZE = 3 # Packets in the moving average filters of the alarm and allowed to charge/discharge bits
+    # Without a valid packet for PORT_REOPEN_AFTER seconds, the serial thread closes and opens the port again, in case the
+    # port or the driver got stuck. This has to happen well before BMS_COMM_TIMEOUT, after which the manager publishes no limits
+    PORT_REOPEN_AFTER = 5 # Seconds
+    PORT_REOPEN_RETRY = 30 # Seconds between reopens while no valid data comes in
+    # The serial thread loops every 0.2 seconds. When it has not looped for this long, only a new process helps
+    SERIAL_THREAD_TIMEOUT = 10 # Seconds
 
     BATTERY_CHARGE_STATE_BULKABSORPTION = 1
     BATTERY_CHARGE_STATE_STORAGE = 2
@@ -102,7 +109,13 @@ class SmartBMSSerial:
         self.dev = dev
         
         self.time_started = 0
-        self.last_received = 0
+        # time.monotonic() of the last valid packet, None before the first one. Monotonic, so a clock that is set
+        # after the boot does not look like a gap in the data
+        self.last_received = None
+        # Valid packets since the start or since the last gap of BMS_COMM_TIMEOUT. Until there are MA_FILTER_SIZE of them,
+        # the filters below still hold their start values (or values from before the gap)
+        self.valid_packets = 0
+        self.serial_thread_alive = time.monotonic() # Set by the serial thread on every loop
         self.battery_voltage = 0
         self.charge_current = 0
         self.discharge_current = 0
@@ -152,13 +165,13 @@ class SmartBMSSerial:
 
         self.time_to_go = 0
         # Alarm counters are a filter against corrupted bit, which is on top of the checksum safety
-        self.alarm_minimum_voltage_ma_filter = MAFilter(3, False)
-        self.alarm_maximum_voltage_ma_filter = MAFilter(3, False)
-        self.alarm_minimum_temperature_ma_filter = MAFilter(3, False)
-        self.alarm_maximum_temperature_ma_filter = MAFilter(3, False)
-        self.alarm_cell_communication_ma_filter = MAFilter(3, False)
-        self.allowed_to_charge_ma_filter = MAFilter(3, False)
-        self.allowed_to_discharge_ma_filter = MAFilter(3, False)
+        self.alarm_minimum_voltage_ma_filter = MAFilter(self.MA_FILTER_SIZE, False)
+        self.alarm_maximum_voltage_ma_filter = MAFilter(self.MA_FILTER_SIZE, False)
+        self.alarm_minimum_temperature_ma_filter = MAFilter(self.MA_FILTER_SIZE, False)
+        self.alarm_maximum_temperature_ma_filter = MAFilter(self.MA_FILTER_SIZE, False)
+        self.alarm_cell_communication_ma_filter = MAFilter(self.MA_FILTER_SIZE, False)
+        self.allowed_to_charge_ma_filter = MAFilter(self.MA_FILTER_SIZE, False)
+        self.allowed_to_discharge_ma_filter = MAFilter(self.MA_FILTER_SIZE, False)
         self.alarm_minimum_voltage = False
         self.alarm_maximum_voltage = False
         self.alarm_minimum_temperature = False
@@ -185,10 +198,11 @@ class SmartBMSSerial:
     
     @property
     def alarm_serial_communication(self):
-        if time.time() > self.last_received + self.BMS_COMM_TIMEOUT:
+        if self.last_received is None or time.monotonic() > self.last_received + self.BMS_COMM_TIMEOUT:
             return True
-        else:
-            return False
+        # Data just started or came back: wait until the filters only hold new packets. The allowed to charge and
+        # allowed to discharge filters start at False, which would make the manager publish a CCL and DCL of 0
+        return self.valid_packets < self.MA_FILTER_SIZE
 
     def determine_chemistry(self):
         if self.cell_voltage_full >= 3.4 and self.cell_voltage_full <= 3.7: return BatteryChemistry.LIFEPO4
@@ -214,14 +228,28 @@ class SmartBMSSerial:
             self.loop.quit()
             return
 
+        # A serial thread that hangs, for example in a driver call, can only be cured by a new process:
+        # daemontools starts the worker again. Not for missing data, the serial thread handles that itself
+        if time.monotonic() > self.serial_thread_alive + self.SERIAL_THREAD_TIMEOUT:
+            logging.error('Serial thread has not run for {} seconds, exiting for a restart'.format(self.SERIAL_THREAD_TIMEOUT))
+            os._exit(1)
+
         self.battery_chemistry = self.determine_chemistry()
-        self._calculate_consumed_ah()
-        self._update_time_to_go()
-        self._battery_charge_state()
+        # Nothing to calculate with before the first valid packet: nominal_battery_voltage is still None (a TypeError
+        # in _update_time_to_go up to v1.16), and _battery_charge_state would count the zeros as a full battery
+        if self.nominal_battery_voltage is not None:
+            self._calculate_consumed_ah()
+            self._update_time_to_go()
+            self._battery_charge_state()
             
         if self.alarm_serial_communication and not self._comm_error_shadow:
             self._comm_error_shadow = True
-            logging.warning('Serial comm error: no valid data from the BMS for {} seconds'.format(self.BMS_COMM_TIMEOUT))
+            if self.last_received is None:
+                logging.warning('Serial comm error: no valid data from the BMS since the start')
+            elif time.monotonic() > self.last_received + self.BMS_COMM_TIMEOUT:
+                logging.warning('Serial comm error: no valid data from the BMS for {} seconds'.format(self.BMS_COMM_TIMEOUT))
+            else:
+                logging.warning('Serial comm error: waiting for {} valid packets from the BMS'.format(self.MA_FILTER_SIZE))
         if not self.alarm_serial_communication and self._comm_error_shadow:
             self._comm_error_shadow = False
             logging.warning('Serial comm restored')
@@ -239,8 +267,12 @@ class SmartBMSSerial:
             time.sleep(0.5)
             self._ser = serial.Serial(dev, 9600)
             self.time_started = time.time()
+            port_opened = time.monotonic()
+            last_reopen = None # Last reopen of the port in the current gap in the data
+            reopens = 0 # Reopens in the current gap in the data
 
             while(1):
+                self.serial_thread_alive = time.monotonic()
                 if len(test_packet) > 0:
                     read_data = test_packet
                 else:
@@ -261,11 +293,34 @@ class SmartBMSSerial:
                         if(checksum & 0xff) == received_checksum:
                             self.lock.acquire()
                             self._parse_bms_data(buffer)
-                            self.last_received = time.time()
+                            now = time.monotonic()
+                            if self.last_received is None or now > self.last_received + self.BMS_COMM_TIMEOUT:
+                                self.valid_packets = 0 # First packet after the start or after a gap
+                            self.valid_packets += 1
+                            self.last_received = now
                             self.lock.release()
+                            if reopens > 0:
+                                # Shows whether reopening the port brought the data back, or the data came back by itself
+                                logging.warning('Valid data from the BMS again, {:.1f} seconds after reopening the port ({} reopens in this gap)'.format(
+                                    now - last_reopen, reopens))
+                                reopens = 0
+                                last_reopen = None
                 
                         buffer_index = 0
                 elif len(read_data) == 0:
+                    buffer_index = 0
+
+                # No valid packet for a while: close and open the port again, in case the port or the driver got stuck.
+                # Unlike a restart of the worker, this keeps the battery service on D-Bus
+                now = time.monotonic()
+                quiet_since = port_opened if self.last_received is None else self.last_received
+                if now - quiet_since >= self.PORT_REOPEN_AFTER and (last_reopen is None or now - last_reopen >= self.PORT_REOPEN_RETRY):
+                    if reopens == 0:
+                        logging.warning('No valid data from the BMS for {:.0f} seconds, reopening {}'.format(now - quiet_since, dev))
+                    self._ser.close()
+                    self._ser = serial.Serial(dev, 9600)
+                    last_reopen = time.monotonic()
+                    reopens += 1
                     buffer_index = 0
 
                 time.sleep(0.2)
@@ -488,7 +543,7 @@ class SmartBMSToDbus(SmartBMSSerial):
             'name'      : "123SmartBMS",
             'servicename' : "123SmartBMS",
             'id'          : 0xB050,
-            'version'    : "1.16"
+            'version'    : "1.16.1"
         }
 
         device_port = args.device[dev.rfind('/') + 1:]
