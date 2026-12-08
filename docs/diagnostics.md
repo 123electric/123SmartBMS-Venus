@@ -1,6 +1,6 @@
 # Diagnostics without SSH access
 
-Status: route 2 below is built, but not yet tested on a GX (December 2026). What is still open is at the end.
+Status: route 2 below is built and has run on GX devices since 2026-12-08, installed through PackageManager from the `diagnostics` branch. What is still open is at the end.
 
 ## What we want to learn
 
@@ -17,13 +17,18 @@ The logs have to make the difference visible without SSH access to the customer'
 |---|---|---|
 | Bug in the timer code | velib's `exit_on_error` line and a traceback | none needed |
 | Bug in the serial thread | `Fatal exception in serial thread` and a traceback | none needed |
+| Serial thread hangs (from v1.16.1) | `Serial thread has not run for 10 seconds, exiting for a restart`, then the next start line | none needed |
 | USB gone (unplugged or interference) | `Stopped by SIGTERM: /dev/ttyUSB<n> is gone (USB disconnected)` or `Serial port /dev/ttyUSB<n> lost (...)`, then the next start line once the device is back | kernel: `USB disconnect`; manager and systemcalc: `ttyUSB<n> disappeared from the dbus`; serial-starter: `Start service` when it comes back |
 | Stopped by `svc` or a reboot | `Stopped by SIGTERM (service stopped or system shutdown)`, then the next start line | boot line, or nothing |
-| BMS sends no data, USB fine | `Serial comm error` after 20 seconds, later `Serial comm restored`; no restart | none |
+| No valid packet for 5 seconds (from v1.16.1) | `No valid data from the BMS for 5 seconds, reopening /dev/ttyUSB<n>`, later `Valid data from the BMS again, <t> seconds after reopening the port (<n> reopens in this gap)`; no restart | none |
+| BMS sends no data, USB fine | `Serial comm error` after 20 seconds (from v1.16.1: `... since the start` at the first update when no valid data came in yet), later `Serial comm restored`; no restart | manager: `excluded BMSes: 1`, later `excluded BMSes: 0` |
+| BMS has sent no valid data since the worker started, USB fine (up to v1.16) | a traceback that ends in `TypeError: unsupported operand type(s) for *: 'NoneType' and 'int'`, about 8 seconds after each start line, and a new start every 10 to 12 seconds | serial-starter: nothing |
 
 The two SIGTERM rows were seen on a GX on 2026-12-04, with an unplugged cable and with `svc -t`. serial-starter's udev rule stops the worker with a SIGTERM as soon as the tty disappears, before the worker notices anything itself, and the handler tells the two causes apart by checking whether the device node still exists (details in [When the USB link drops](architecture.md#when-the-usb-link-drops)). The other rows come from the code. Up to v1.15 neither SIGTERM line exists, so a USB drop and an `svc -d` look the same there: only the next start line.
 
 The manager logs `Stopped by SIGTERM (service stopped or system shutdown)` too when it is stopped from outside, and a traceback when it crashes.
+
+The `TypeError` row is a bug, seen in a diagnostics upload on 2026-12-08. See [Worker crash loop when the BMS sends no valid data](open-points.md#worker-crash-loop-when-the-bms-sends-no-valid-data).
 
 The kernel does not tell a physical unplug apart from an interference drop: both give `USB disconnect`. The timeline does. After an interference drop the device often attaches again within seconds without anyone touching it, sometimes after kernel errors such as `error -71`. And the kernel lines are only kept in the ring buffer until the next reboot (see [When the USB link drops](architecture.md#when-the-usb-link-drops)), so they are lost exactly when the customer had to restart the GX. A diagnostics build therefore has to copy USB and FTDI kernel lines into a log of its own as they happen.
 
@@ -32,7 +37,8 @@ The kernel does not tell a physical unplug apart from an interference drop: both
 - Up to v1.15 the worker log shows almost nothing of the worker's own events. The switch to Python logging fixes that and must be part of any diagnostics build (see [Reading the logs](install-and-update.md#reading-the-logs)).
 - PackageManager keeps a typed branch (see [install-and-update.md](install-and-update.md#packagemanager-updates-from-github)). A customer on a diagnostics branch stays there, and gets no updates from `latest`, until they type `latest` again and press Download.
 - Our logs are small. multilog keeps at most about 100 kB per service (`s25000 n4`), so they cover a long period only when the services log little.
-- serial-starter logs `Create daemontools service smartbms-dbus.ttyUSB<n>` and `Start service ...` when a cable appears. It logs nothing when one disappears.
+- serial-starter logs `Start service smartbms-dbus.ttyUSB<n>` each time it starts a worker: when a tty appears, and after its own start line `*** starting serial-starter ***`. At boot that start line is followed by `Create daemontools service ...` for every tty. When only serial-starter restarts (for example when `setup` restarts it), it creates no service, or only one that is new. So in the serial-starter log alone, a start line with `Create` lines for every tty is a boot, and a `Start service` line without a start line shortly before it is a tty that disappeared and came back. serial-starter logs nothing when a tty disappears, and nothing when daemontools restarts a worker that crashed: a crash loop only shows in the worker log. Seen in `serial-starter.sh` and its log on Venus OS v3.90-beta5, and in an upload from v3.86 (December 2026).
+- The manager logs `Managed BMS count changed. Total connected BMSes: 1 excluded BMSes: 1 Total managed BMSes: 0` when a BMS stays on D-Bus but drops out of its calculation, and the same line with `excluded BMSes: 0` when it is back. It counts a BMS as excluded when its custom name starts with `*` or when it publishes no cell count. A bank with fewer cells in series than the others is not managed either, but it is not counted in this line. A worker clears its values, the cell count included, while it has a serial communication alarm (no valid data from the BMS for 20 seconds) or a cell communication alarm. Up to v1.15 the worker logs neither, so this manager line is the only trace; from v1.16 the worker logs `Serial comm error` for the first.
 - Tools on Venus OS v3.90-beta5: `curl`, `wget`, `zip`, `tar`, `openssl`, util-linux `dmesg`, a readable `/dev/kmsg`, and Python 3.12 with `ssl`, `urllib.request` and `http.client`. There is a CA bundle, so HTTPS with certificate checks should work. There is no `mail` or `sendmail`. Older Venus OS versions (we support from v2.8) have not been checked; Python's `urllib` is the safer choice than `curl`.
 - `get-unique-id` (also `/Device/UniqueId` on `com.victronenergy.platform`) gives the 12 character id that VRM shows as the VRM Portal ID. The customer can read it in the GUI, so support can find their logs with it.
 - Since 2022 the manager has a commented-out line for a `BufferingSMTPHandler` that mails the log to Albertronic. It was never built. Mail is not an option anyway: SMTP credentials cannot be kept secret in a public repo.
@@ -45,7 +51,9 @@ VRM needs no code either. VRM records the values of battery services, including 
 
 ## Route 2: a diagnostics build that uploads logs
 
-Built in December 2026: the service on the GX (`diagnostics/`) and the receiving script for the server (`server/upload.php`). Tested with fake logs and a mock server on a PC. On a GX with Venus OS v3.90-beta5 on 2026-12-07 it ran as a dry run and for a short time without the flag file: it copied the kernel lines, did not copy them twice after a restart, and did not upload. Not yet installed through `setup`.
+Built in December 2026: the service on the GX (`diagnostics/`) and the receiving script for the server (`server/upload.php`). Tested with fake logs and a mock server on a PC. On a GX with Venus OS v3.90-beta5 on 2026-12-07 it ran as a dry run and for a short time without the flag file: it copied the kernel lines, did not copy them twice after a restart, and did not upload.
+
+On 2026-12-08 PackageManager downloaded the `diagnostics` branch and `setup` installed it (Download, then Install) on that GX and on an Ekrano GX with Venus OS v3.86 and SetupHelper v9.7. On both the service started and its first upload arrived on the server.
 
 `upload.php` is on 123electric.eu since 2026-12-07. Tested from a PC that day: it refused a GET, a missing token, a bad device id, a body that is not gzip, broken gzip and an empty body with the expected status codes, and stored a test upload (HTTP 200). The default storage folder was created next to `public_html`, the web root of that host, and does not answer over the web. The script's folders give 403 without a file listing. The same day the GX above sent one real upload, started by hand with `--once`: over HTTPS through Cloudflare, with the certificate checked against the GX's own CA bundle, 24 kB gzipped, stored unchanged.
 
@@ -60,7 +68,7 @@ The code lives in `main` and so in every release, switched off. The `diagnostics
 - With the flag file, `setup` installs the daemontools service `smartbms-diagnostics`. It needs SetupHelper v5.0 or later, because older versions ignore the service folder argument of `installService` and would install the manager's service folder under this name, so a second manager would run. `installService` has taken that argument since SetupHelper v4.39; it was checked in the v5.0, v6.0 and v9.4 sources.
 - Without it, `setup` removes the service and its state folder `/data/var/lib/smartbms-diagnostics`. Switching diagnostics on again later starts a new period of 30 days. It only calls `removeService` when the service exists, because SetupHelper's `removeService` also rewrites its installed services list with `grep -v ... | tee` on the same file.
 
-How PackageManager compares `v1.16-diagnostic` (from `VersionToNumber` in `PackageManager.py` of SetupHelper v9.4): text after a hyphen is ignored, so it counts as exactly `v1.16`. Only `~`, `b`, `a` or `d` between digits mark a pre-release. As both numbers are equal, PackageManager neither downloads nor installs by itself in either direction, and the customer has to press Download and Install both times. The GUI allows both when the versions are equal (`downloadOk` and `installOk` in `PageSettingsPackageEdit.qml`). The next diagnostics build, `v1.17-diagnostic`, is newer, so systems still on the `diagnostics` branch get it through automatic download. A second diagnostics build on the same release, `v1.16-diagnostic2`, counts as v1.16.2: newer than `v1.16`, older than `v1.17`. See [PackageManager updates from GitHub](install-and-update.md#packagemanager-updates-from-github) for the general rules.
+PackageManager ignores text after a hyphen (see [PackageManager updates from GitHub](install-and-update.md#packagemanager-updates-from-github)), so `v1.16-diagnostic` counts as exactly `v1.16`. As both numbers are equal, PackageManager neither downloads nor installs by itself in either direction, and the customer has to press Download and Install both times. The GUI allows both when the versions are equal (`downloadOk` and `installOk` in `PageSettingsPackageEdit.qml`). The next diagnostics build, `v1.17-diagnostic`, is newer, so systems still on the `diagnostics` branch get it through automatic download. A second diagnostics build on the same release, `v1.16-diagnostic2`, counts as v1.16.2: newer than `v1.16`, older than `v1.17`. A patch release `v1.16.1` gets the diagnostics build `v1.16.1-diagnostic`, which is newer than `v1.16-diagnostic`.
 
 If the customer types `latest` and presses Download but not Install, the old service keeps running from the new package folder. The service checks the flag file before every upload, so it stops uploading as soon as the package without the flag is in place.
 
@@ -113,6 +121,7 @@ What the script does:
 - Limits: 60 requests per hour per IP address and 5 MiB per device per UTC day, both answered with 429. Behind Cloudflare the client address comes from `CF-Connecting-IP`. That header can be forged when the server is reached directly, which only gets around the limit per IP address. The rate limit files hold a hash of the address, not the address.
 - A device id in `stopped-devices.txt` in the storage folder (one per line) gets 410 Gone, and that GX stops uploading for good.
 - On about one in 20 uploads it deletes uploads older than 90 days, so no cron job is needed.
+- There is no limit on the total size of all uploads. Real GXes stay small (see the limits above and on the GX), but the token is public, so someone could send uploads with made-up device ids: up to about 1.4 GB a day per IP address. Decided on 2026-12-07 not to add a total limit for now. Add one if that ever happens.
 - If `mail_to` is set, it sends a short mail when an upload contains a Python traceback. Off by default.
 - If the storage folder ends up inside the web root after all, the script writes a `.htaccess` that denies all access (Apache only).
 
@@ -146,6 +155,8 @@ git push -f origin diagnostics
 ```
 
 `diagnostics` is a branch, not a tag. It is rebuilt on every release, so pushing it needs `-f`. The worker and manager keep the release's own version number in `/Mgmt/ProcessVersion`.
+
+The first diagnostics build, `v1.16-diagnostic`, was made on 2026-12-07 on top of `main`, before `latest` was moved to v1.16. GitHub names the folder in the branch archive `123SmartBMS-Venus-diagnostics`. That does not matter: a GitHub download in PackageManager takes the first folder with a `version` file and moves it to `/data/123SmartBMS-Venus`. The lists of accepted and rejected name endings in `PackageManager.py` (SetupHelper v9.4) only apply to package names and to archives on USB or SD.
 
 ### Possible extension: fixed read-only commands on request
 

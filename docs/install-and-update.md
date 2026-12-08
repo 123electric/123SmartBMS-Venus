@@ -82,6 +82,7 @@ From `PackageManager.py` (SetupHelper v9.4) and tests on a GX:
 - PackageManager reads the GitHub version from `https://raw.githubusercontent.com/<user>/<package>/<branch>/version`. It refreshes about every 10 minutes, and sooner after the user or branch is changed.
 - With auto-install on, PackageManager installs the downloaded version whenever it differs from the installed one. It runs `setup` with the action and `runFromPm`. Exit code 123 asks for a reboot, 124 for a GUI restart.
 - Consequence for a test branch: a system stays on that branch until someone types `latest` again and presses Download, because `latest` is usually not newer than the test version.
+- "Newer" comes from `VersionToNumber`, which reads up to three numbers: `v1.16.1` is newer than `v1.16` and older than `v1.17`, so a patch release such as `v1.16.1` reaches `latest` systems automatically. Text after a hyphen is ignored (`v1.16.1-diagnostic` counts as `v1.16.1`). A `~`, `b`, `a` or `d` between digits marks a pre-release, which counts as older than the release (`v1.17~1` is older than `v1.17`). Each number must stay below 10000.
 
 ### Releasing a new version
 

@@ -1,3 +1,9 @@
+v1.16.1 - 8-12-2026
+-Improved handling when a 123\SmartBMS sends no valid data after its connection starts: the connection now stays up and reports a serial communication error, instead of restarting every 10 seconds
+-After a start or a gap in the data, the values of a 123\SmartBMS are only used again once 3 valid packets came in. This keeps the Manager from reporting a charge and discharge limit of 0 for a moment
+-When no valid data comes in from a 123\SmartBMS for 5 seconds, its serial port is closed and opened again, and this is logged. This can bring the data back before the Manager stops sending charge and discharge limits
+-If the part of the 123\SmartBMS connection that reads the serial port stops running, the connection restarts by itself
+
 v1.16 - 7-12-2026
 -Better logging. Each line in /var/log/smartbms-dbus.ttyUSB* and /var/log/123SmartBMS-Venus now gets the right time, and the logs show starts, stops, a lost USB connection, serial communication errors and crashes. This makes it possible to see why a 123\SmartBMS connection or the Manager restarted
 -A lost USB connection is no longer logged as a crash

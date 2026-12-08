@@ -8,6 +8,8 @@ The data path is galvanically isolated: an optocoupler separates the 123\SmartBM
 
 Each cable is one 123\SmartBMS instance and gets its own worker process and its own `/dev/ttyUSB<n>`. serial-starter decides which tty that is and passes it to the worker.
 
+A system with several battery banks has one BMS and one cable per bank. 123electric's support page [Operation and functionality](https://123electric.eu/support/123smartbms-victron-integration/operation-and-functionality/) tells customers to use a USB hub when the GX has too few USB ports, so converters behind a hub are a normal setup. The same page says a CCGX cannot handle more than 3 BMS instances because of its CPU, and a Cerbo GX can.
+
 ### When the USB link drops
 
 In the field the USB link sometimes drops because of electromagnetic interference, while the cable is still plugged in. To the GX that looks the same as unplugging: the FTDI device and its `ttyUSB<n>` disappear. Sometimes the link comes back by itself, sometimes the customer has to restart the GX or plug the cable in again.
@@ -64,11 +66,14 @@ The diagnostics service is described in [diagnostics.md](diagnostics.md).
 - `SmartBMSSerial` polls the serial port and parses the BMS packets.
 - From BMS firmware v3.3.6 the BMS also sends key-value pairs, one per second (SoH, charge cycles, total charged and discharged kWh, firmware version). `KeyValuePairGuard` tracks each value and when it was last received.
 - `SmartBMSToDbus` publishes the data with `VeDbusService`. Product name `123SmartBMS`, product id `0xB050`. A one-second GLib timer pushes the updates. After startup the script waits 8 seconds before the first update, so the filters have data, and only then claims its D-Bus name (see [D-Bus registration](#d-bus-registration)).
+- The alarm bits and the "allowed to charge" and "allowed to discharge" bits of the BMS go through moving average filters of 3 packets that start at False. From v1.16.1 the worker keeps its serial communication alarm on, and so publishes no values, until 3 valid packets came in after the start or after a gap of 20 seconds. Otherwise it would report the BMS as blocking charge and discharge for a moment, and the manager would publish limits of 0 (see [Limits of 0](#limits-of-0)).
+- From v1.16.1 the serial thread closes and opens the port again when no valid packet has come in for 5 seconds, and then every 30 seconds while the gap lasts, in case the port or the driver got stuck. That is well before the serial communication alarm after 20 seconds, after which the manager publishes no limits, and the battery service stays on D-Bus. Only the first reopen of a gap is logged, and the line when data comes back. The process only exits, so that daemontools starts it again, when the serial thread has not looped for 10 seconds. Why missing data alone does not restart the worker is in [Reopening the serial port when no valid data comes in](open-points.md#reopening-the-serial-port-when-no-valid-data-comes-in).
+- The worker measures these times with `time.monotonic()`, because the GX may set its clock after the worker has started, and a jump of the clock must not look like a gap in the data.
 
 ### smartbms_manager.py (manager)
 
 - `SmartBMSManagerDbus` uses `DbusMonitor` to watch all `com.victronenergy.battery` services. A service counts as a SmartBMS when `/ProductName` is `123SmartBMS`, `/Connected` is 1 and `/UpdateTimestamp` exists. A BMS that has not been seen for 60 seconds is dropped.
-- A BMS whose custom name starts with `*` is ignored. Of the remaining BMSes, only those with the highest cell count are managed.
+- A BMS whose custom name starts with `*` is ignored, for example a bank that should only be monitored. The customer sets the name in the GUI, on the BMS's Device page. Of the remaining BMSes, only those with the highest cell count are managed, so banks can only be combined when they have the same number of cells in series. The support page [Operation and functionality](https://123electric.eu/support/123smartbms-victron-integration/operation-and-functionality/) explains both to customers.
 - The manager runs whenever the package is installed, also when no cable is connected.
 - The manager combines the managed BMSes (minimum and maximum cell voltage and temperature, SoC, SoH, current, power and more) into one combined battery, and calculates the charge and discharge limits (CVL, CCL, DCL) in `_calculate_current_limits`. Its timer runs every 200 ms.
 
@@ -96,6 +101,27 @@ The manager publishes the battery operation limits (BOL) of the combined battery
 
 The GX only acts on these limits when DVCC is on and the 123\SmartBMS Manager is selected as the BMS. They are upper limits: a correctly configured Victron system tries to stay within them. The workers publish no limits of their own, so the manager is the only sensible choice as BMS.
 
+#### How the limits are calculated
+
+The support page [Operation and functionality](https://123electric.eu/support/123smartbms-victron-integration/operation-and-functionality/) describes the limits for customers. It matches the code of v1.16 except in two places (December 2026):
+
+- It says the manager lowers the CVL when a cell gets close to Vmin. That is a typo on the page, confirmed by 123electric: it lowers the DCL, first to at most 0.05C, with a controller that keeps the lowest cell just above the discharge threshold, then to 0 after 15 seconds at that threshold.
+- It says charging to full starts again at an imbalance of 40 mV. That value was changed in the code later, and the code is what counts: the worker uses 50 mV, and only after 20 minutes in which the battery is idle (below 0.05C) and the highest cell is below Vfull. A code comment still says 40 mV.
+
+What the page leaves out, with the reasons from the code comments:
+
+- "The next day" is 11 hours after the battery was reported full. The full state also ends when the SoC drops below 70%, or when a LiFePO4 cell stays below 3.25 V for about 10 seconds, so a generator that starts at about that voltage gets to charge the battery full again.
+- A worker only reports its battery as full when all cells are at Vfull or above, the charge current is below 4% of the capacity and the SoC is 100%, for about 2 minutes, so that generators and other systems have time to see the full battery too.
+- The 15 seconds at the discharge threshold before the DCL goes to 0 are there because the BMS has to see that low a voltage for some time before it marks the battery as empty.
+- The SoC steps of the DCL use the system SoC (`/Dc/Battery/Soc` of `com.victronenergy.system`), so the SoC of whatever battery monitor is selected on the GX. Only when that is empty does the manager use the SoC of the BMSes.
+- A BMS with a serial or cell communication alarm clears its values, so the manager excludes it (see [the manager's `excluded BMSes` line](diagnostics.md#what-is-known)) and calculates the limits from the banks that are left. With no bank left it publishes no limits.
+
+#### Limits of 0
+
+The limits are upper limits, so 0 means stop. The Multi answers a DCL of 0 with a low battery warning, according to the comments in the manager. That is why the discharge controller never takes the DCL to 0 by itself (it cuts back at most 95%). The manager only publishes a DCL of 0 when the lowest cell has stayed at the discharge threshold for 15 seconds, when the battery really is empty, or when every managed BMS blocks discharging, because the limits only count the capacity of BMSes that allow it. A CCL of 0 also gave such warnings with earlier versions. The manager publishes a CCL of 0 when the highest cell is within 10 mV of Vmax, or when every managed BMS blocks charging. When the limits are missing altogether, the Multi raises "BMS connection lost" and "Low battery voltage" after about 4 minutes (see [When no BMS is left](#when-no-bms-is-left)).
+
+So a limit of 0, or no limits, published by mistake for a moment shows up on the customer's system as a vague low voltage warning. The 2024 prototype in `archive/main-2024-08` gave such warnings at random. That it sometimes published 0 or no limits is the suspected cause, but it was never proven.
+
 #### When no BMS is left
 
 Seen on a GX with a MultiPlus on 2026-12-04, while the only converter was gone for about six minutes:
@@ -106,6 +132,25 @@ Seen on a GX with a MultiPlus on 2026-12-04, while the only converter was gone f
 4. When the BMS came back, the manager published limits again and the alarms cleared.
 
 So Venus OS does fall back to an alarm, but only some 5 minutes after the link was lost: 60 seconds in the manager, then about 4 minutes until the Multi reacts. In that window only the 123\SmartBMS's own outputs protect the battery.
+
+#### Time budget when BMS data stops
+
+Anything that reacts to missing BMS data has to fit in this timeline (v1.16.1, with one bank):
+
+| Time after the last valid packet | Worker running, BMS silent | Worker gone from D-Bus (USB drop, crash, restart) |
+|---|---|---|
+| 5 s | the worker reopens the port, the battery service stays on D-Bus | |
+| 20 s | the worker raises its serial communication alarm and clears its values; within a second the manager excludes the BMS and publishes no limits | |
+| 60 s | | the manager drops the BMS and publishes no limits; until then it keeps calculating with the last values it saw |
+| about 4 minutes after the limits are gone | the Multi raises "BMS connection lost" and "Low battery voltage", and the GX beeps | the same |
+
+When the data comes back, the worker clears its alarm after 3 valid packets, about 3 seconds because the BMS sends one packet per second, and the manager publishes limits again within a few seconds. On a GX with Venus OS v3.90-beta5 (2026-12-08) the limits were back 7 seconds after the first packet.
+
+What follows from it:
+
+- A recovery from missing data has to act well within the 20 seconds. After that the system already runs without limits, so a recovery after 60 seconds, for example, comes too late.
+- It has to keep the battery service on D-Bus. A worker restart takes it off D-Bus for about 9 seconds; repeated, it makes the BMS come and go and pushes the history out of the logs (see [Reopening the serial port when no valid data comes in](open-points.md#reopening-the-serial-port-when-no-valid-data-comes-in)).
+- A limit of 0 is no safe placeholder, because the Multi warns about it (see [Limits of 0](#limits-of-0)). Without valid data the worker and the manager publish no values at all.
 
 Venus OS has a comparable service of its own, `dbus-parallel-bms`. It combines parallel Victron Lynx Smart BMSes into one battery called "Lynx Smart BMS Totals" (`com.victronenergy.battery.lynxparallel<n>`), and adds up their charge and discharge current limits. It only accepts Lynx Smart BMS product ids, so it ignores the 123\SmartBMS (`0xB050`). On a GX without a Lynx Smart BMS the service is installed but not running.
 
