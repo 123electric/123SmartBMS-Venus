@@ -14,6 +14,7 @@ On install:
 - Installs the diagnostics service `smartbms-diagnostics` when the flag file `diagnostics/enabled` exists, and otherwise removes it with its state. See [diagnostics.md](diagnostics.md#switching-it-on-and-off).
 - Removes legacy paths: `/data/smartbms`, `/data/smartbms-venus`, and the old lines in `/data/rc.local` and `/data/rcS.local`.
 - From Venus OS v2.90~3 no reboot is needed: it stops the SmartBMS ttys, clears the serial-starter cache `/data/var/lib/serial-starter`, runs `udevadm trigger --action=add` and `svc -t /service/serial-starter`, and starts the ttys again. On older versions it asks for a reboot.
+- An install or update therefore restarts the manager and the workers, and the system has no limits for a short time. On a GX with Venus OS v3.90-beta5 (2026-12-08, v1.16.1-diagnostic through PackageManager) that took about 15 seconds, from the start of `setup` until the manager managed the BMS again. That is well within the 4 minutes before the Multi raises alarms (see [Time budget when BMS data stops](architecture.md#time-budget-when-bms-data-stops)).
 
 Uninstall restores both files, removes the service template, the manager service and the diagnostics service, and restarts serial-starter.
 
